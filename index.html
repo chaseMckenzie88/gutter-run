@@ -1,0 +1,689 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Gutter Run — Endless Skate</title>
+<style>
+  :root {
+    --panel: #17151d;
+    --ink: #f4efe6;
+    --accent: #ffb020;
+    --accent2: #ff5b5b;
+    --dim: #a49bb0;
+    --mono: 'JetBrains Mono', 'SF Mono', 'Courier New', monospace;
+    --display: 'Space Grotesk', 'Segoe UI', sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--panel);
+    color: var(--ink);
+    font-family: var(--display);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+
+  .rig { width: 100%; max-width: 720px; }
+
+  header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 14px;
+    padding: 0 4px;
+  }
+
+  .brand {
+    font-size: 12px;
+    letter-spacing: 0.2em;
+    text-transform: uppercase;
+    color: var(--dim);
+    font-family: var(--mono);
+  }
+  .brand b { color: var(--accent); }
+
+  .scores {
+    font-family: var(--mono);
+    font-size: 13px;
+    color: var(--dim);
+    display: flex;
+    gap: 16px;
+  }
+  .scores span { color: var(--ink); }
+
+  .stage-wrap {
+    position: relative;
+    border-radius: 14px;
+    overflow: hidden;
+    border: 1px solid #35313f;
+    box-shadow: 0 30px 60px -30px rgba(0,0,0,0.6);
+  }
+
+  canvas { display: block; width: 100%; height: auto; }
+
+  .overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    background: rgba(10, 8, 14, 0.55);
+    backdrop-filter: blur(2px);
+    gap: 10px;
+    padding: 20px;
+    cursor: pointer;
+  }
+
+  .overlay.hidden { display: none; }
+
+  .overlay h1 { font-size: clamp(22px, 4vw, 32px); letter-spacing: -0.01em; }
+
+  .overlay p {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    line-height: 1.5;
+    color: #e6dfef;
+    max-width: 380px;
+  }
+
+  .overlay .big { font-family: var(--mono); font-size: 15px; color: var(--accent); }
+
+  kbd {
+    font-family: var(--mono);
+    background: rgba(255,255,255,0.12);
+    border: 1px solid rgba(255,255,255,0.25);
+    border-radius: 5px;
+    padding: 2px 7px;
+    font-size: 12px;
+  }
+
+  .footer-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 10px;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--dim);
+    padding: 0 4px;
+  }
+
+  .reset {
+    background: none;
+    border: none;
+    color: var(--dim);
+    font-family: var(--mono);
+    font-size: 11px;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .reset:hover { color: var(--ink); }
+</style>
+</head>
+<body>
+
+<div class="rig">
+  <header>
+    <div class="brand">GUTTER RUN <b>// endless skate</b></div>
+    <div class="scores">SCORE <span id="scoreVal">0</span> &nbsp; BEST <span id="bestVal">0</span></div>
+  </header>
+
+  <div class="stage-wrap">
+    <canvas id="game" width="720" height="320"></canvas>
+    <div class="overlay" id="overlay">
+      <h1>Gutter Run</h1>
+      <p>Jump cones and potholes. Land on a rail to grind it. Drop into the stair gap, then ollie out before the climb back up — touch those steps and you're done. Tap jump again mid-air to stomp down fast. Every trick pops up on screen.</p>
+      <p class="big">press <kbd>space</kbd> or tap to start</p>
+    </div>
+  </div>
+
+  <div class="footer-row">
+    <span>space / click / tap = jump (tap again in air = fast fall)</span>
+    <button class="reset" id="resetBtn">reset best score</button>
+  </div>
+</div>
+
+<script>
+(function() {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const overlay = document.getElementById('overlay');
+  const scoreVal = document.getElementById('scoreVal');
+  const bestVal = document.getElementById('bestVal');
+  const resetBtn = document.getElementById('resetBtn');
+
+  const W = canvas.width, H = canvas.height;
+  const GROUND_Y = H - 56;
+
+  let best = parseInt(localStorage.getItem('gutterrun-best') || '0', 10);
+  bestVal.textContent = best;
+
+  let state = 'ready'; // ready | playing | over
+  let speed = 6;
+  const baseSpeed = 6;
+  let score = 0;
+  let styleScore = 0;
+  let distance = 0;
+  let obstacles = [];
+  let spawnTimer = 0;
+  let spawnGap = 95;
+  let groundOffset = 0;
+  let particles = [];
+  let popups = [];
+
+  const skater = {
+    x: 90, y: GROUND_Y, w: 34, h: 40,
+    vy: 0, onGround: true, fastFalling: false,
+    grinding: false, grindRail: null, grindTrick: null,
+    trick: null, tilt: 0
+  };
+
+  const GRAVITY = 0.85;
+  const JUMP_V = -14;
+  const FASTFALL_V = 27;
+
+  const JUMP_TRICKS = ['Ollie', 'Kickflip', 'Pop Shuv-it'];
+  const GRIND_TRICKS = ['Feeble Grind', 'Crooked Grind', '50-50 Grind', '5-0 Grind'];
+  const GRIND_STANCE = { '50-50 Grind': 0, '5-0 Grind': 0.24, 'Feeble Grind': -0.24, 'Crooked Grind': 0.38 };
+
+  function addPopup(text, color) {
+    popups.push({ text, color: color || '#ffb020', x: skater.x + skater.w / 2, y: skater.y - skater.h - 6, life: 46, vy: -0.55 });
+  }
+
+  function resetGame() {
+    speed = baseSpeed;
+    score = 0;
+    styleScore = 0;
+    distance = 0;
+    obstacles = [];
+    spawnTimer = 0;
+    spawnGap = 95;
+    skater.y = GROUND_Y;
+    skater.vy = 0;
+    skater.onGround = true;
+    skater.fastFalling = false;
+    skater.grinding = false;
+    skater.grindRail = null;
+    skater.grindTrick = null;
+    skater.trick = null;
+    skater.tilt = 0;
+    particles = [];
+    popups = [];
+    scoreVal.textContent = '0';
+  }
+
+  function jump() {
+    if (state === 'ready' || state === 'over') { startGame(); return; }
+
+    if (skater.grinding) {
+      skater.grinding = false;
+      skater.grindRail = null;
+      skater.grindTrick = null;
+      skater.onGround = false;
+      skater.vy = JUMP_V;
+      styleScore += 5;
+      const name = JUMP_TRICKS[Math.floor(Math.random() * JUMP_TRICKS.length)];
+      skater.trick = { name, t: 0 };
+      addPopup(name, '#ffb020');
+      return;
+    }
+
+    if (skater.onGround) {
+      skater.onGround = false;
+      skater.fastFalling = false;
+      skater.vy = JUMP_V;
+      styleScore += 5;
+      const name = JUMP_TRICKS[Math.floor(Math.random() * JUMP_TRICKS.length)];
+      skater.trick = { name, t: 0 };
+      addPopup(name, '#ffb020');
+    } else if (!skater.fastFalling) {
+      skater.fastFalling = true;
+      skater.vy = FASTFALL_V;
+      skater.trick = null;
+    }
+  }
+
+  function startGame() {
+    resetGame();
+    state = 'playing';
+    overlay.classList.add('hidden');
+  }
+
+  function endGame() {
+    state = 'over';
+    if (score > best) {
+      best = score;
+      localStorage.setItem('gutterrun-best', String(best));
+      bestVal.textContent = best;
+    }
+    overlay.querySelector('h1').textContent = 'Wiped Out';
+    overlay.querySelector('p:nth-of-type(1)').textContent =
+      'You scored ' + score + '. Click or press space to try again.';
+    overlay.querySelector('.big').textContent = 'press space or tap to restart';
+    overlay.classList.remove('hidden');
+  }
+
+  function spawnObstacle() {
+    const roll = Math.random();
+    let type;
+    if (roll < 0.24) type = 'cone';
+    else if (roll < 0.4) type = 'crack';
+    else if (roll < 0.56) type = 'pothole';
+    else if (roll < 0.78) type = 'rail';
+    else if (roll < 0.92) type = 'stairs';
+    else type = 'flyer';
+
+    let ob;
+    if (type === 'cone') {
+      ob = { type, x: W + 20, y: GROUND_Y - 26, w: 22, h: 26 };
+    } else if (type === 'crack') {
+      ob = { type, x: W + 20, y: GROUND_Y + 6, w: 40, h: 10 };
+    } else if (type === 'pothole') {
+      ob = { type, x: W + 20, y: GROUND_Y - 3, w: 38, h: 16 };
+    } else if (type === 'rail') {
+      const w = 110 + Math.random() * 60;
+      ob = { type, x: W + 20, y: GROUND_Y - 9, w, h: 9 };
+    } else if (type === 'stairs') {
+      const steps = 4 + Math.floor(Math.random() * 5); // 4-8
+      const stepW = 16, stepH = 6;
+      const dropH = steps * stepH;
+      const descW = steps * stepW, ascW = steps * stepW, flatW = 180 + Math.random() * 80;
+      ob = { type, x: W + 20, steps, stepW, stepH, dropH, descW, ascW, flatW, w: descW + flatW + ascW };
+    } else {
+      ob = { type, x: W + 20, y: GROUND_Y - 115, w: 46, h: 42 };
+    }
+    obstacles.push(ob);
+  }
+
+  function rectsOverlap(a, b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  function terrainOffsetAt(ob, worldX) {
+    const local = worldX - ob.x;
+    if (local < 0 || local > ob.w) return 0;
+    if (local <= ob.descW) return ob.dropH * (local / ob.descW);
+    if (local <= ob.descW + ob.flatW) return ob.dropH;
+    return ob.dropH; // ascending zone is a hazard, not a ramp — floor stays down here
+  }
+
+  function update() {
+    if (state !== 'playing') return;
+
+    distance += speed;
+    speed = baseSpeed + Math.min(9, distance / 1800);
+    spawnGap = Math.max(46, 95 - distance / 260);
+    groundOffset = (groundOffset + speed) % 40;
+
+    spawnTimer++;
+    if (spawnTimer > spawnGap) { spawnTimer = 0; spawnObstacle(); }
+
+    // move obstacles, cull off-screen
+    for (let i = obstacles.length - 1; i >= 0; i--) {
+      const ob = obstacles[i];
+      ob.x -= speed;
+      if (ob.x + ob.w < -40) obstacles.splice(i, 1);
+    }
+
+    // terrain height from any stair gap currently under the skater
+    let terrainOffset = 0;
+    for (const ob of obstacles) {
+      if (ob.type === 'stairs') {
+        const o = terrainOffsetAt(ob, skater.x);
+        if (o > terrainOffset) terrainOffset = o;
+      }
+    }
+    const groundHere = GROUND_Y + terrainOffset;
+
+    if (skater.grinding) {
+      const rail = skater.grindRail;
+      skater.y = rail.y;
+      skater.vy = 0;
+      if (Math.random() < 0.5) {
+        particles.push({ x: skater.x + 6, y: skater.y + 2, vx: -speed * 0.6, vy: -0.5, life: 14, color: '255,176,32' });
+      }
+      if (rail.x + rail.w < skater.x) {
+        skater.grinding = false;
+        skater.grindRail = null;
+        skater.grindTrick = null;
+      }
+    } else {
+      skater.vy += GRAVITY;
+      skater.y += skater.vy;
+      if (skater.y >= groundHere) {
+        skater.y = groundHere;
+        skater.vy = 0;
+        skater.onGround = true;
+        skater.fastFalling = false;
+        skater.trick = null;
+      } else {
+        skater.onGround = false;
+      }
+      skater.tilt = skater.onGround ? 0 : Math.max(-0.35, Math.min(0.25, skater.vy * 0.02));
+    }
+
+    if (skater.trick && !skater.onGround) skater.trick.t++;
+
+    const skaterBox = { x: skater.x + 4, y: skater.y - skater.h + 6, w: skater.w - 8, h: skater.h - 6 };
+
+    for (const ob of obstacles) {
+      if (ob.type === 'stairs') {
+        const hazard = { x: ob.x + ob.descW + ob.flatW, y: GROUND_Y, w: ob.ascW, h: ob.dropH };
+        if (rectsOverlap(skaterBox, hazard)) endGame();
+        continue;
+      }
+      if (ob.type === 'rail') {
+        if (skater.grinding && skater.grindRail === ob) continue;
+        const obBox = { x: ob.x, y: ob.y, w: ob.w, h: ob.h };
+        if (rectsOverlap(skaterBox, obBox)) {
+          skater.grinding = true;
+          skater.grindRail = ob;
+          skater.onGround = false;
+          skater.fastFalling = false;
+          skater.trick = null;
+          const name = GRIND_TRICKS[Math.floor(Math.random() * GRIND_TRICKS.length)];
+          skater.grindTrick = name;
+          styleScore += 20;
+          addPopup(name, '#ff5b5b');
+        }
+      } else if (ob.type === 'pothole') {
+        const obBox = { x: ob.x, y: ob.y, w: ob.w, h: ob.h };
+        if (rectsOverlap(skaterBox, obBox)) endGame();
+      } else {
+        const obBox = { x: ob.x, y: ob.y, w: ob.w, h: ob.h };
+        if (rectsOverlap(skaterBox, obBox)) endGame();
+      }
+    }
+
+    score = Math.floor(distance / 10) + styleScore;
+    scoreVal.textContent = score;
+
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.x += p.vx; p.y += p.vy; p.vy += 0.1; p.life--;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+    for (let i = popups.length - 1; i >= 0; i--) {
+      const p = popups[i];
+      p.y += p.vy; p.life--;
+      if (p.life <= 0) popups.splice(i, 1);
+    }
+  }
+
+  function drawBuilding(x, w, h, alpha) {
+    ctx.fillStyle = `rgba(20,14,28,${alpha})`;
+    ctx.fillRect(x, GROUND_Y - h, w, h);
+  }
+
+  function drawFlyer(ob) {
+    ctx.save();
+    ctx.translate(ob.x, ob.y);
+    ctx.fillStyle = '#c23b3b';
+    ctx.beginPath();
+    ctx.moveTo(ob.w * 0.55, 4);
+    ctx.lineTo(ob.w + 14, ob.h * 0.15);
+    ctx.lineTo(ob.w * 0.55, ob.h * 0.55);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#2c5fd6';
+    ctx.fillRect(6, 6, ob.w * 0.55, ob.h * 0.55);
+    ctx.fillStyle = '#ffd23f';
+    ctx.fillRect(6, ob.h * 0.42, ob.w * 0.55, 5);
+    ctx.fillStyle = '#2c5fd6';
+    ctx.fillRect(-14, 12, 22, 9);
+    ctx.fillStyle = '#e7b98c';
+    ctx.beginPath();
+    ctx.arc(-14, 16, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#e7b98c';
+    ctx.beginPath();
+    ctx.arc(6 + ob.w * 0.28, 0, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#241a12';
+    ctx.fillRect(6 + ob.w * 0.2, -8, 14, 5);
+    ctx.fillStyle = '#2c5fd6';
+    ctx.fillRect(8, ob.h * 0.55, 12, 16);
+    ctx.fillRect(22, ob.h * 0.55, 12, 16);
+    ctx.restore();
+  }
+
+  function drawStairGap(ob) {
+    const pitTop = GROUND_Y;
+    const pitBottom = GROUND_Y + ob.dropH + 30;
+    ctx.fillStyle = '#141219';
+    ctx.fillRect(ob.x, pitTop, ob.descW + ob.flatW, pitBottom - pitTop);
+
+    ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+    ctx.lineWidth = 2;
+    for (let i = 1; i <= ob.steps; i++) {
+      const sx = ob.x + i * ob.stepW;
+      const sy = pitTop + i * ob.stepH;
+      ctx.beginPath();
+      ctx.moveTo(sx - ob.stepW, sy);
+      ctx.lineTo(sx, sy);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(sx, sy - ob.stepH);
+      ctx.lineTo(sx, sy);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,0.1)';
+    ctx.beginPath();
+    ctx.moveTo(ob.x + ob.descW, pitTop + ob.dropH);
+    ctx.lineTo(ob.x + ob.descW + ob.flatW, pitTop + ob.dropH);
+    ctx.stroke();
+
+    // ascending steps — solid hazard, must be ollied over
+    const ascStart = ob.x + ob.descW + ob.flatW;
+    ctx.fillStyle = '#141219';
+    ctx.fillRect(ascStart, pitTop, ob.ascW, pitBottom - pitTop);
+    for (let i = 0; i < ob.steps; i++) {
+      const riseFromFloor = (i + 1) * ob.stepH;
+      const sx = ascStart + i * ob.stepW;
+      const sy = pitTop + ob.dropH - riseFromFloor;
+      ctx.fillStyle = '#c23b3b';
+      ctx.fillRect(sx, sy, ob.stepW + 1, riseFromFloor);
+      ctx.fillStyle = 'rgba(255,255,255,0.3)';
+      ctx.fillRect(sx, sy, ob.stepW + 1, 3);
+    }
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, '#2b1f3d');
+    grad.addColorStop(1, '#ff8a4c');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.beginPath();
+    ctx.arc(590, 70, 34, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 220, 170, 0.85)';
+    ctx.fill();
+
+    let bx = -((distance * 0.15) % 200);
+    for (let i = 0; i < 6; i++) drawBuilding(bx + i * 130, 70, 90 + (i % 3) * 30, 0.35);
+    bx = -((distance * 0.3) % 160);
+    for (let i = 0; i < 7; i++) drawBuilding(bx + i * 110, 55, 60 + (i % 4) * 20, 0.55);
+
+    ctx.fillStyle = '#1c1a22';
+    ctx.fillRect(0, GROUND_Y + 14, W, H - GROUND_Y - 14);
+    ctx.strokeStyle = 'rgba(255,255,255,0.08)';
+    ctx.lineWidth = 2;
+    for (let x = -40 + groundOffset; x < W; x += 40) {
+      ctx.beginPath();
+      ctx.moveTo(x, GROUND_Y + 14);
+      ctx.lineTo(x - 14, H);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#2f2c38';
+    ctx.fillRect(0, GROUND_Y + 10, W, 6);
+
+    obstacles.forEach(ob => {
+      if (ob.type === 'stairs') drawStairGap(ob);
+    });
+
+    obstacles.forEach(ob => {
+      if (ob.type === 'cone') {
+        ctx.fillStyle = '#ff5b5b';
+        ctx.beginPath();
+        ctx.moveTo(ob.x + ob.w / 2, ob.y);
+        ctx.lineTo(ob.x + ob.w, ob.y + ob.h);
+        ctx.lineTo(ob.x, ob.y + ob.h);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(ob.x + 4, ob.y + ob.h * 0.6, ob.w - 8, 4);
+      } else if (ob.type === 'crack') {
+        ctx.strokeStyle = '#0d0c11';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(ob.x, ob.y);
+        ctx.lineTo(ob.x + ob.w * 0.3, ob.y + 6);
+        ctx.lineTo(ob.x + ob.w * 0.6, ob.y);
+        ctx.lineTo(ob.x + ob.w, ob.y + 5);
+        ctx.stroke();
+      } else if (ob.type === 'pothole') {
+        ctx.fillStyle = '#0b0a0e';
+        ctx.beginPath();
+        ctx.ellipse(ob.x + ob.w / 2, ob.y + ob.h / 2, ob.w / 2, ob.h / 2, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(ob.x + ob.w / 2, ob.y + ob.h / 2, ob.w / 2 - 2, ob.h / 2 - 2, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (ob.type === 'rail') {
+        ctx.fillStyle = '#8a83a0';
+        ctx.fillRect(ob.x, ob.y + ob.h - 3, ob.w, 3);
+        ctx.fillStyle = '#c9c3d1';
+        ctx.fillRect(ob.x, ob.y, ob.w, ob.h - 3);
+        ctx.fillStyle = '#57506a';
+        ctx.fillRect(ob.x + 4, ob.y + ob.h, 4, 8);
+        ctx.fillRect(ob.x + ob.w - 8, ob.y + ob.h, 4, 8);
+        ctx.fillRect(ob.x + ob.w / 2 - 2, ob.y + ob.h, 4, 8);
+      } else if (ob.type === 'flyer') {
+        drawFlyer(ob);
+      }
+    });
+
+    particles.forEach(p => {
+      ctx.fillStyle = `rgba(${p.color || '255,176,32'}, ${Math.max(0, p.life / 20)})`;
+      ctx.fillRect(p.x, p.y, 3, 3);
+    });
+
+    // ---- skater ----
+    let bodyTilt = skater.tilt;
+    if (skater.grinding) bodyTilt = GRIND_STANCE[skater.grindTrick] || 0;
+
+    let boardRotate = 0, boardScaleX = 1;
+    if (skater.trick && !skater.onGround && !skater.grinding) {
+      if (skater.trick.name === 'Kickflip') boardRotate = skater.trick.t * 0.5;
+      else if (skater.trick.name === 'Pop Shuv-it') boardScaleX = Math.cos(skater.trick.t * 0.35);
+    }
+
+    ctx.save();
+    ctx.translate(skater.x + skater.w / 2, skater.y - skater.h / 2);
+    ctx.rotate(bodyTilt);
+    ctx.translate(-(skater.w / 2), -(skater.h / 2));
+
+    // board (own nested transform for spin tricks)
+    ctx.save();
+    ctx.translate(skater.w / 2, skater.h - 5);
+    ctx.rotate(boardRotate);
+    ctx.scale(boardScaleX, 1);
+    ctx.translate(-skater.w / 2, -(skater.h - 5));
+    ctx.fillStyle = '#2a2733';
+    ctx.beginPath();
+    ctx.moveTo(0, skater.h - 8);
+    ctx.lineTo(skater.w, skater.h - 8);
+    ctx.lineTo(skater.w - 4, skater.h - 2);
+    ctx.lineTo(4, skater.h - 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#ffb020';
+    ctx.beginPath();
+    ctx.arc(6, skater.h - 1, 3, 0, Math.PI * 2);
+    ctx.arc(skater.w - 6, skater.h - 1, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // legs
+    ctx.fillStyle = '#1c1a22';
+    ctx.fillRect(6, skater.h * 0.6, 6, skater.h * 0.25);
+    ctx.fillRect(skater.w - 12, skater.h * 0.6, 6, skater.h * 0.25);
+
+    // shirt
+    ctx.fillStyle = '#ff5b5b';
+    ctx.fillRect(6, skater.h * 0.32, skater.w - 12, skater.h * 0.32);
+
+    // red toy-robot graphic on the shirt (original, not a licensed logo)
+    ctx.fillStyle = '#f4efe6';
+    const gx = skater.w / 2, gy = skater.h * 0.48;
+    ctx.fillRect(gx - 4, gy - 4, 8, 6);
+    ctx.fillRect(gx - 1, gy - 7, 2, 3);
+    ctx.fillStyle = '#c23b3b';
+    ctx.fillRect(gx - 2.5, gy - 2.5, 2, 2);
+    ctx.fillRect(gx + 0.5, gy - 2.5, 2, 2);
+
+    // head
+    ctx.fillStyle = '#e7b98c';
+    ctx.beginPath();
+    ctx.arc(skater.w / 2, skater.h * 0.2, 8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // backwards cap
+    ctx.fillStyle = '#17151d';
+    ctx.beginPath();
+    ctx.arc(skater.w / 2, skater.h * 0.14, 8.5, Math.PI, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(skater.w / 2 - 8.5, skater.h * 0.14 - 1, 17, 4);
+    ctx.fillStyle = '#0f0d13';
+    ctx.fillRect(skater.w / 2 + 6, skater.h * 0.11, 9, 4);
+
+    ctx.restore();
+
+    // trick popups
+    ctx.font = '700 13px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    popups.forEach(p => {
+      ctx.globalAlpha = Math.max(0, p.life / 46);
+      ctx.fillStyle = p.color;
+      ctx.fillText(p.text, p.x, p.y);
+    });
+    ctx.globalAlpha = 1;
+    ctx.textAlign = 'left';
+  }
+
+  function loop() { update(); draw(); requestAnimationFrame(loop); }
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space') { e.preventDefault(); jump(); }
+  });
+  canvas.addEventListener('mousedown', jump);
+  canvas.addEventListener('touchstart', (e) => { e.preventDefault(); jump(); }, { passive: false });
+  overlay.addEventListener('click', jump);
+
+  resetBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    best = 0;
+    localStorage.setItem('gutterrun-best', '0');
+    bestVal.textContent = '0';
+  });
+
+  loop();
+})();
+</script>
+
+</body>
+</html>
